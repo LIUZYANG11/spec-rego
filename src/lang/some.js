@@ -15,6 +15,8 @@
 // that is no variable there is OPA's parse error. A third term before `in` is no
 // declaration either (`some x, y, z in xs` fails at the `in`).
 
+import { walk } from '../core/ast-walk.js';
+import { afterStages } from '../core/compile.js';
 import { evaluate, intercept } from '../core/eval.js';
 import { compare } from '../core/value.js';
 import { defineNode, defineSyntax, syntaxOf } from '../core/registry.js';
@@ -31,13 +33,62 @@ function parseSome(p, token) {
     terms.push(p.parseTerm(POWER));
     if (terms.length === 2 && p.at('in')) return syntaxOf('literal', 'some in')(p, token, terms);
   }
-  for (const term of terms) {
-    if (term.kind !== 'Var') p.fail('expected variable');
-  }
-  return { kind: 'Some', text: p.text(token), vars: terms, negated: false, with: [] };
+  const vars = terms.map((term) => {
+    if (term.kind === 'Var') return term;
+    // `some input` / `some data` declare a local of that name, as OPA reads them;
+    // the parser core hands those names back as bare refs.
+    if (term.kind === 'Ref' && term.path.length === 0) return term.head;
+    return p.fail('expected variable');
+  });
+  return { kind: 'Some', text: p.text(token), vars, negated: false, with: [] };
 }
 
 defineSyntax('literal', 'some', parseSome);
+
+// A declaration is no expression of the query's result: OPA's result rows list
+// every other literal and leave `some x` out. The stages have read it by now
+// (scope, errors, safety), so the compiled query drops it before evaluation.
+// A bare `input`/`data` ref after a declaration of that name is the local, not
+// the document; the parser core reads it as a ref, so it is rewritten here.
+// A `with` target keeps naming the document.
+function shadowed(node, names) {
+  if (node === null || typeof node !== 'object' || typeof node.kind !== 'string') return node;
+  if (Array.isArray(node)) return node.map((item) => shadowed(item, names));
+  if (node.kind === 'Ref' && node.path.length === 0 && names.has(node.head.name)) return node.head;
+  for (const field of Object.keys(node)) {
+    if (field === 'with') {
+      for (const mod of node.with) mod.value = shadowed(mod.value, names);
+    } else if (field !== 'target' && field !== 'body') node[field] = shadowed(node[field], names);
+  }
+  return node;
+}
+
+function declareRoots(body) {
+  const names = new Set();
+  for (const lit of body) {
+    if (lit.kind === 'Some') {
+      for (const v of lit.vars) if (v.name === 'input' || v.name === 'data') names.add(v.name);
+    } else if (names.size > 0) shadowed(lit, names);
+  }
+  return names;
+}
+
+afterStages(({ modules, query }) => {
+  declareRoots(query);
+  walk(modules.flatMap((m) => m.rules ?? []), (node) => {
+    if (Array.isArray(node.body)) {
+      const names = declareRoots(node.body);
+      if (names.size > 0) {
+        for (const field of ['args', 'key', 'value']) {
+          if (node[field] !== undefined) node[field] = shadowed(node[field], names);
+        }
+      }
+    }
+  });
+  for (let i = query.length - 1; i >= 0; i--) {
+    if (query[i].kind === 'Some') query.splice(i, 1);
+  }
+});
 
 // The declaration holds once, binding nothing: the variables are the locals
 // stage's to rename, and later literals bind them.
