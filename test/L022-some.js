@@ -60,3 +60,10 @@ test('parse errors', () => {
     assert.throws(() => rego({ query }), (err) => err.code === 'rego_parse_error', query);
   }
 });
+
+test('a declaration is no expression of the query result', () => {
+  assert.equal(rego({ query: 'some x; x = 1' }),
+    '[{"bindings":{"x":1},"expressions":[{"text":"x = 1","value":true}]}]');
+  assert.equal(rego({ query: 'some x, y; x = 1; y = 2' }),
+    '[{"bindings":{"x":1,"y":2},"expressions":[{"text":"x = 1","value":true},{"text":"y = 2","value":true}]}]');
+});
