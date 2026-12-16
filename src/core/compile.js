@@ -15,7 +15,9 @@ const reviews = [];
  * Registers `review(name, error, program)`, asked when the stage `name` fails with `error`, before the error leaves
  * the compiler. A leaf whose checks OPA runs in an earlier stage than the one that failed throws its own error
  * there; a leaf that knows the refusal to be none of OPA's (the stage's check does not know a construct the leaf
- * brings) answers true, and the compiler goes on with the next stage. Otherwise the error stands.
+ * brings) answers true, and the compiler goes on with the next stage. Otherwise the error stands. A review that
+ * throws does not end the asking: the reviews after it are asked about the error it threw, as they would have been
+ * about the stage's, so a leaf whose stage OPA runs before that error's may still throw its own in its place.
  */
 export function onStageError(review) {
   reviews.push(review);
@@ -43,7 +45,20 @@ export function compileProgram(modules, query) {
     try {
       stage(program);
     } catch (error) {
-      if (!reviews.some((review) => review(name, error, program) === true)) throw error;
+      let current = error;
+      let suppressed = false;
+      for (const review of reviews) {
+        try {
+          if (review(name, current, program) === true) {
+            suppressed = true;
+            break;
+          }
+        } catch (thrown) {
+          if (!Array.isArray(thrown?.errors)) throw thrown;
+          current = thrown;
+        }
+      }
+      if (!suppressed) throw current;
     }
   }
   for (const finish of finishers) finish(program);
