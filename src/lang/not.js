@@ -22,47 +22,20 @@ import '../core/negation.js';
 import { defineNode, defineSyntax, syntaxOf } from '../core/registry.js';
 import { ASSIGN, UNIFY } from '../core/syntax.js';
 import { makeBuiltinRef, tryCommaIn } from '../parser/expr.js';
-
-// Whether this module imports the keyword, read from the parser's tokens: the
-// dotted path after each `import`.
-function keywordImported(p) {
-  const toks = p.tokens ?? [];
-  for (let i = 0; i < toks.length; i++) {
-    if (toks[i].type !== 'keyword' || toks[i].value !== 'import') continue;
-    const parts = [];
-    let j = i + 1;
-    while (j < toks.length && (toks[j].type === 'ident' || toks[j].type === 'keyword')) {
-      parts.push(toks[j].value);
-      if (toks[j + 1]?.value !== '.') break;
-      j += 2;
-    }
-    const path = parts.join('.');
-    if (path === 'future.keywords.not' || path === 'future.keywords' || path === 'rego.v2') return true;
-  }
-  return false;
-}
+import { notBodyEnabled } from './logic-ops/parse.js';
 
 // One plain expression literal, as the parser core reads one: a term (a `k, v in xs`
 // membership included), then `=` or `:=` and a second term.
 function parseNegated(p, token) {
-  if ((p.at('{') || p.at('(')) && keywordImported(p)) {
-    const logicNot = syntaxOf('logic', 'not');
-    if (logicNot !== undefined) return logicNot(p, null, token);
-  }
+  const logicNot = (p.at('{') || p.at('(')) && notBodyEnabled(p) ? syntaxOf('logic', 'not') : undefined;
+  if (logicNot !== undefined) return logicNot(p, null, token);
   if (p.at('some') || p.at('every')) p.fail(`unexpected token ${JSON.stringify(p.peek().value)}`);
-  let term = tryCommaIn(p, p.parseTerm(0));
-  if (p.at('=') || p.at(':=')) {
-    const op = p.next();
-    const right = p.parseTerm(0);
-    term = {
-      kind: 'Call',
-      text: p.text(token),
-      fn: makeBuiltinRef(op.value === ':=' ? ASSIGN : UNIFY),
-      args: [term, right],
-      target: null,
-      infix: op.value,
-    };
-  }
+  const left = tryCommaIn(p, p.parseTerm(0));
+  const op = p.at('=') || p.at(':=') ? p.next().value : null;
+  const term = op === null ? left : {
+    kind: 'Call', text: p.text(token), target: null, infix: op,
+    fn: makeBuiltinRef(op === ':=' ? ASSIGN : UNIFY), args: [left, p.parseTerm(0)],
+  };
   return { kind: 'Expr', text: p.text(token), term, negated: true, with: [] };
 }
 
