@@ -67,3 +67,30 @@ test('a declaration is no expression of the query result', () => {
   assert.equal(rego({ query: 'some x, y; x = 1; y = 2' }),
     '[{"bindings":{"x":1,"y":2},"expressions":[{"text":"x = 1","value":true},{"text":"y = 2","value":true}]}]');
 });
+
+test('some input / some data declare locals of that name', () => {
+  assert.deepEqual(bindings('some input; input = 1; x = input'), ['{"input":1,"x":1}']);
+  assert.deepEqual(bindings('some data; data = 1; x = data'), ['{"data":1,"x":1}']);
+  assert.deepEqual(bindings('some input; [input] = [1]; x := [input]'), ['{"input":1,"x":[1]}']);
+  assert.deepEqual(bindings('some input; input = {"a": 5}; x = input.a'), ['{"input":{"a":5},"x":5}']);
+  assert.deepEqual(bindings('some input, data; input = 1; data = 2; x = input + data'),
+    ['{"data":2,"input":1,"x":3}']);
+  assert.throws(() => rego({ query: 'some input; x = input', input: '{}' }),
+    (err) => err.code === 'rego_unsafe_var_error');
+});
+
+test('a shadowed root is read in nested bodies and rule heads', () => {
+  assert.deepEqual(bindings('some input; input = 1; x := [v | v := input]'),
+    ['{"input":1,"x":[1]}']);
+  assert.deepEqual(bindings('x := [v | some input; input = 3; v := input]'), ['{"x":[3]}']);
+  assert.deepEqual(bindings('some input; input = 1; every y in [1] { y == input }'),
+    ['{"input":1}']);
+  assert.deepEqual(bindings('every y in [1] { some input; input = y }'), ['{}']);
+  const modules = ['package test\n\np := input if {\n\tsome input\n\tinput = 3\n}\n'];
+  assert.deepEqual(bindings('data.test.p = x', { modules }), ['{"x":3}']);
+});
+
+test('a some-in pattern of a root name reads the document, or the local', () => {
+  assert.deepEqual(bindings('some input in [1, 2]', { input: '1' }), ['{}']);
+  assert.deepEqual(bindings('some input; input = 1; some input in [1, 2]'), ['{"input":1}']);
+});
